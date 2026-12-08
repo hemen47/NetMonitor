@@ -1,0 +1,377 @@
+<ui:FluentWindow x:Class="NetMonitor.App.MainWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:lvc="clr-namespace:LiveChartsCore.SkiaSharpView.WPF;assembly=LiveChartsCore.SkiaSharpView.WPF"
+                 xmlns:vm="clr-namespace:NetMonitor.App.ViewModels"
+                 Title="NetMonitor"
+                 Width="1260" Height="980" MinWidth="900" MinHeight="720"
+                 WindowStartupLocation="CenterScreen"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 WindowCornerPreference="Round"
+                 Icon="pack://application:,,,/Assets/app.ico">
+
+    <Window.Resources>
+        <!-- The two signal colors. Same values as DownloadColor / UploadColor in MainViewModel. -->
+        <SolidColorBrush x:Key="DownloadBrush" Color="#4CC9F0" />
+        <SolidColorBrush x:Key="UploadBrush" Color="#F7B267" />
+        <!-- Bahnschrift ships with Windows: a DIN-style face with even, instrument-like numerals. -->
+        <FontFamily x:Key="ReadingFont">Bahnschrift</FontFamily>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
+        <Style x:Key="CaptionText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style x:Key="ReadingText" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource ReadingFont}" />
+            <Setter Property="FontSize" Value="32" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style x:Key="TotalText" TargetType="TextBlock" BasedOn="{StaticResource ReadingText}">
+            <Setter Property="FontSize" Value="22" />
+            <Setter Property="FontWeight" Value="Normal" />
+        </Style>
+        <!-- Live speed in the table: dimmed while the app is idle. -->
+        <Style x:Key="LiveCellText" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="FontFamily" Value="{StaticResource ReadingFont}" />
+            <Setter Property="FontSize" Value="13" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsActive}" Value="False">
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorTertiaryBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Panel" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="18,14" />
+        </Style>
+        <!-- Thin vertical line between readings in the speed strip. -->
+        <Style x:Key="StripDivider" TargetType="Rectangle">
+            <Setter Property="Width" Value="1" />
+            <Setter Property="Margin" Value="20,4" />
+            <Setter Property="Fill" Value="{DynamicResource DividerStrokeColorDefaultBrush}" />
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />                <!-- title bar -->
+            <RowDefinition Height="Auto" />                <!-- status + settings -->
+            <RowDefinition Height="Auto" />                <!-- speed strip -->
+            <RowDefinition Height="Auto" />                <!-- date range -->
+            <RowDefinition Height="5*" MinHeight="260" />  <!-- apps: table + donut -->
+            <RowDefinition Height="4*" MinHeight="220" />  <!-- charts -->
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0" Title="NetMonitor">
+            <ui:TitleBar.Icon>
+                <ui:ImageIcon Source="pack://application:,,,/Assets/app.ico" />
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
+
+        <!-- Collector status and "start with Windows" switch -->
+        <DockPanel Grid.Row="1" Margin="24,2,24,10">
+            <ui:ToggleSwitch DockPanel.Dock="Right"
+                             Content="Start with Windows"
+                             IsChecked="{Binding StartWithWindows}" />
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="8" Height="8" Margin="0,0,8,0">
+                    <Ellipse.Style>
+                        <Style TargetType="Ellipse">
+                            <Setter Property="Fill" Value="#F59E0B" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding CollectorRunning}" Value="True">
+                                    <Setter Property="Fill" Value="#34D399" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Ellipse.Style>
+                </Ellipse>
+                <TextBlock Text="{Binding CollectorStatus}" Style="{StaticResource CaptionText}" />
+                <TextBlock Style="{StaticResource CaptionText}" Margin="16,0,0,0"
+                           Visibility="{Binding CollectorRunning, Converter={StaticResource BoolToVisibility}}">
+                    <Run Text="{Binding ActiveApps, Mode=OneWay}" /><Run Text=" apps using the network now" />
+                </TextBlock>
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Speed strip: live speed on the left, totals of the selected range on the right -->
+        <Border Grid.Row="2" Margin="24,0,24,14" Style="{StaticResource Panel}" Padding="22,16">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <DockPanel Grid.Column="0">
+                    <Border DockPanel.Dock="Left" Width="3" CornerRadius="2" Margin="0,2,14,2"
+                            Background="{StaticResource DownloadBrush}" />
+                    <StackPanel>
+                        <TextBlock Text="Download speed" Style="{StaticResource CaptionText}" />
+                        <TextBlock Text="{Binding DownloadSpeed}" Style="{StaticResource ReadingText}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </DockPanel>
+
+                <Rectangle Grid.Column="1" Style="{StaticResource StripDivider}" />
+
+                <DockPanel Grid.Column="2">
+                    <Border DockPanel.Dock="Left" Width="3" CornerRadius="2" Margin="0,2,14,2"
+                            Background="{StaticResource UploadBrush}" />
+                    <StackPanel>
+                        <TextBlock Text="Upload speed" Style="{StaticResource CaptionText}" />
+                        <TextBlock Text="{Binding UploadSpeed}" Style="{StaticResource ReadingText}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </DockPanel>
+
+                <Rectangle Grid.Column="3" Style="{StaticResource StripDivider}" />
+
+                <StackPanel Grid.Column="4" VerticalAlignment="Center">
+                    <TextBlock Style="{StaticResource CaptionText}">
+                        <Run Text="Downloaded, " /><Run Text="{Binding RangeLabel, Mode=OneWay}" />
+                    </TextBlock>
+                    <TextBlock Text="{Binding RangeDownload}" Style="{StaticResource TotalText}"
+                               Foreground="{StaticResource DownloadBrush}" Margin="0,4,0,0" />
+                </StackPanel>
+                <StackPanel Grid.Column="5" VerticalAlignment="Center">
+                    <TextBlock Style="{StaticResource CaptionText}">
+                        <Run Text="Uploaded, " /><Run Text="{Binding RangeLabel, Mode=OneWay}" />
+                    </TextBlock>
+                    <TextBlock Text="{Binding RangeUpload}" Style="{StaticResource TotalText}"
+                               Foreground="{StaticResource UploadBrush}" Margin="0,4,0,0" />
+                </StackPanel>
+                <StackPanel Grid.Column="6" VerticalAlignment="Center">
+                    <TextBlock Text="Total" Style="{StaticResource CaptionText}" />
+                    <TextBlock Text="{Binding RangeTotal}" Style="{StaticResource TotalText}" Margin="0,4,0,0" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Date range -->
+        <DockPanel Grid.Row="3" Margin="24,0,24,12">
+            <ui:Button DockPanel.Dock="Right" Command="{Binding RefreshCommand}" ToolTip="Refresh"
+                       Appearance="Transparent" VerticalAlignment="Center">
+                <ui:SymbolIcon Symbol="ArrowClockwise24" />
+            </ui:Button>
+            <WrapPanel VerticalAlignment="Center">
+                <TextBlock Text="From" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource CaptionText}" />
+                <DatePicker SelectedDate="{Binding FromDate}" SelectedDateFormat="Short" Width="150" Margin="0,0,14,0" />
+                <TextBlock Text="to" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource CaptionText}" />
+                <DatePicker SelectedDate="{Binding ToDate}" SelectedDateFormat="Short" Width="150" Margin="0,0,18,0" />
+                <ui:Button Content="Today" Command="{Binding ShowTodayCommand}" Margin="0,0,6,0" />
+                <ui:Button Content="7 days" Command="{Binding ShowLast7DaysCommand}" Margin="0,0,6,0" />
+                <ui:Button Content="30 days" Command="{Binding ShowLast30DaysCommand}" Margin="0,0,6,0" />
+                <ui:Button Content="This month" Command="{Binding ShowThisMonthCommand}" />
+            </WrapPanel>
+        </DockPanel>
+
+        <!-- Apps: table (with live speed) and share donut -->
+        <Grid Grid.Row="4" Margin="24,0,24,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="330" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource Panel}" Padding="6,12,6,6" Margin="0,0,14,0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="12,0,12,8">
+                        <TextBlock DockPanel.Dock="Right" Text="Select an app to chart it on its own"
+                                   Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
+                        <TextBlock Text="Applications" Style="{StaticResource SectionTitle}" />
+                    </DockPanel>
+
+                    <!-- Rows are virtualized: only visible rows are drawn and updated each second. -->
+                    <DataGrid Grid.Row="1"
+                              ItemsSource="{Binding Apps}"
+                              SelectedItem="{Binding SelectedApp}"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              SelectionMode="Single"
+                              HeadersVisibility="Column"
+                              GridLinesVisibility="None"
+                              CanUserResizeRows="False"
+                              RowHeight="38"
+                              Background="Transparent"
+                              BorderThickness="0"
+                              EnableRowVirtualization="True"
+                              VirtualizingPanel.IsVirtualizing="True"
+                              VirtualizingPanel.VirtualizationMode="Recycling">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Application" Width="*" MinWidth="180" SortMemberPath="Name">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:AppUsageItem}">
+                                        <StackPanel Orientation="Horizontal" ToolTip="{Binding Path}" VerticalAlignment="Center">
+                                            <Ellipse Width="8" Height="8" Margin="2,0,10,0" Fill="{Binding BarBrush}" />
+                                            <Image Source="{Binding Icon}" Width="20" Height="20" Margin="0,0,10,0" />
+                                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="↓ Now" SortMemberPath="LiveDown" Width="100">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:AppUsageItem}">
+                                        <TextBlock Text="{Binding LiveDownText}" Foreground="{StaticResource DownloadBrush}"
+                                                   Style="{StaticResource LiveCellText}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="↑ Now" SortMemberPath="LiveUp" Width="100">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:AppUsageItem}">
+                                        <TextBlock Text="{Binding LiveUpText}" Foreground="{StaticResource UploadBrush}"
+                                                   Style="{StaticResource LiveCellText}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Downloaded" Binding="{Binding DownloadText}" SortMemberPath="BytesReceived" Width="105" />
+                            <DataGridTextColumn Header="Uploaded" Binding="{Binding UploadText}" SortMemberPath="BytesSent" Width="105" />
+                            <DataGridTemplateColumn Header="Total" SortMemberPath="Total" Width="190">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:AppUsageItem}">
+                                        <Grid VerticalAlignment="Center">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="76" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding TotalText}" VerticalAlignment="Center" />
+                                            <ProgressBar Grid.Column="1" Value="{Binding Share, Mode=OneWay}" Maximum="100"
+                                                         Foreground="{Binding BarBrush}"
+                                                         Height="4" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </Border>
+
+            <!-- Donut: share of traffic per app in the selected range -->
+            <Border Grid.Column="1" Style="{StaticResource Panel}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" MinHeight="150" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="Share of traffic" Style="{StaticResource SectionTitle}" />
+
+                    <Grid Grid.Row="1" Margin="0,6">
+                        <lvc:PieChart Series="{Binding PieSeries}"
+                                      LegendPosition="Hidden"
+                                      TooltipPosition="Center"
+                                      Background="Transparent"
+                                      InitialRotation="-90" />
+                        <!-- Total in the hole of the donut -->
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                            <TextBlock Text="{Binding RangeTotal}" HorizontalAlignment="Center"
+                                       FontFamily="{StaticResource ReadingFont}" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock Text="{Binding RangeLabel}" HorizontalAlignment="Center" Style="{StaticResource CaptionText}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <ItemsControl Grid.Row="2" ItemsSource="{Binding PieLegend}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:PieSliceItem}">
+                                <DockPanel Margin="0,2">
+                                    <Ellipse DockPanel.Dock="Left" Width="8" Height="8" Margin="0,0,8,0" Fill="{Binding Brush}" />
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding PercentText}" Width="44" TextAlignment="Right"
+                                               FontFamily="{StaticResource ReadingFont}"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}" FontSize="12" />
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding AmountText}" Margin="8,0,0,0"
+                                               Style="{StaticResource CaptionText}" />
+                                    <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                </DockPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- Charts: usage over the selected range, and the last 60 seconds -->
+        <Grid Grid.Row="5" Margin="24,0,24,24">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" />
+                <ColumnDefinition Width="*" MinWidth="280" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource Panel}" Margin="0,0,14,0" Padding="18,14,14,10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,6">
+                        <ui:Button DockPanel.Dock="Right" Content="Show all apps"
+                                   Command="{Binding ClearAppFilterCommand}" Appearance="Transparent"
+                                   Visibility="{Binding HasSelectedApp, Converter={StaticResource BoolToVisibility}}" />
+                        <!-- Series key: a short line in each signal color -->
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <Border Width="14" Height="3" CornerRadius="1.5" Background="{StaticResource DownloadBrush}" Margin="0,0,6,0" />
+                            <TextBlock Text="Download" Style="{StaticResource CaptionText}" Margin="0,0,14,0" />
+                            <Border Width="14" Height="3" CornerRadius="1.5" Background="{StaticResource UploadBrush}" Margin="0,0,6,0" />
+                            <TextBlock Text="Upload" Style="{StaticResource CaptionText}" />
+                        </StackPanel>
+                        <TextBlock VerticalAlignment="Center">
+                            <Run Text="{Binding ChartTitle, Mode=OneWay}" FontSize="15" FontWeight="SemiBold" />
+                            <Run Text="  over time" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" />
+                        </TextBlock>
+                    </DockPanel>
+                    <lvc:CartesianChart Grid.Row="1"
+                                        Series="{Binding ReportSeries}"
+                                        XAxes="{Binding ReportXAxes}"
+                                        YAxes="{Binding ReportYAxes}"
+                                        LegendPosition="Hidden"
+                                        TooltipPosition="Top"
+                                        Background="Transparent" />
+                </Grid>
+            </Border>
+
+            <Border Grid.Column="1" Style="{StaticResource Panel}" Padding="18,14,14,10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,6">
+                        <TextBlock DockPanel.Dock="Right" Style="{StaticResource CaptionText}" VerticalAlignment="Center">
+                            <Run Text="Peak " /><Run Text="{Binding PeakSpeed, Mode=OneWay}" />
+                        </TextBlock>
+                        <TextBlock Text="Last 60 seconds" Style="{StaticResource SectionTitle}" />
+                    </DockPanel>
+                    <lvc:CartesianChart Grid.Row="1"
+                                        Series="{Binding LiveSeries}"
+                                        XAxes="{Binding LiveXAxes}"
+                                        YAxes="{Binding LiveYAxes}"
+                                        TooltipPosition="Hidden"
+                                        Background="Transparent"
+                                        AnimationsSpeed="00:00:00" />
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>
