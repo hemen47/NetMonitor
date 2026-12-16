@@ -183,22 +183,24 @@ public sealed class UsageDatabase : IDisposable
     }
 
     /// <summary>
-    /// Traffic per hour or per day between two local times (end exclusive).
+    /// Traffic per bucket (minute up to day) between two local times (end exclusive).
     /// Every bucket is returned, including empty ones. Pass an app id to show one app only.
     /// </summary>
     public IReadOnlyList<UsagePoint> GetSeries(DateTime fromLocal, DateTime toLocal, BucketSize bucket, long? appId = null)
     {
         // Pre-fill every bucket with zero so the chart has no gaps.
         var buckets = new SortedDictionary<DateTime, (long Sent, long Received)>();
-        for (var t = BucketStart(fromLocal, bucket); t < toLocal; t = bucket == BucketSize.Hour ? t.AddHours(1) : t.AddDays(1))
+        for (var t = BucketStart(fromLocal, bucket); t < toLocal; t = NextBucket(t, bucket))
             buckets[t] = (0, 0);
 
+        // Buckets shorter than 15 minutes need the per-minute rows; longer ones can be summed per 15 minutes first.
+        int group = bucket is BucketSize.Minute or BucketSize.FiveMinutes ? 1 : GranularityMinutes;
         using var cmd = _connection.CreateCommand();
         cmd.CommandText = $"""
-            SELECT minute / {GranularityMinutes}, SUM(sent), SUM(recv)
+            SELECT minute / {group}, SUM(sent), SUM(recv)
             FROM usage
             WHERE minute >= $from AND minute < $to {(appId is null ? "" : "AND app_id = $app")}
-            GROUP BY minute / {GranularityMinutes};
+            GROUP BY minute / {group};
             """;
         cmd.Parameters.AddWithValue("$from", ToUnixMinute(fromLocal));
         cmd.Parameters.AddWithValue("$to", ToUnixMinute(toLocal));
@@ -209,7 +211,7 @@ public sealed class UsageDatabase : IDisposable
         {
             while (reader.Read())
             {
-                var local = DateTime.UnixEpoch.AddMinutes(reader.GetInt64(0) * GranularityMinutes).ToLocalTime();
+                var local = DateTime.UnixEpoch.AddMinutes(reader.GetInt64(0) * group).ToLocalTime();
                 var key = BucketStart(local, bucket);
                 if (buckets.TryGetValue(key, out var current))
                     buckets[key] = (current.Sent + reader.GetInt64(1), current.Received + reader.GetInt64(2));
@@ -217,6 +219,18 @@ public sealed class UsageDatabase : IDisposable
         }
 
         return buckets.Select(kv => new UsagePoint(kv.Key, kv.Value.Sent, kv.Value.Received)).ToList();
+    }
+
+    /// <summary>Every known app, keyed by exe path: its id and display name.</summary>
+    public Dictionary<string, (long Id, string Name)> GetApps()
+    {
+        var result = new Dictionary<string, (long Id, string Name)>(StringComparer.OrdinalIgnoreCase);
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = "SELECT id, path, name FROM apps;";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            result[reader.GetString(1)] = (reader.GetInt64(0), reader.GetString(2));
+        return result;
     }
 
     /// <summary>Last time the collector wrote data, or null if never.</summary>
@@ -233,9 +247,23 @@ public sealed class UsageDatabase : IDisposable
     public static long ToUnixMinute(DateTime time) =>
         new DateTimeOffset(time.Kind == DateTimeKind.Utc ? time : time.ToUniversalTime()).ToUnixTimeSeconds() / 60;
 
-    private static DateTime BucketStart(DateTime local, BucketSize bucket) => bucket == BucketSize.Hour
-        ? new DateTime(local.Year, local.Month, local.Day, local.Hour, 0, 0)
-        : local.Date;
+    private static DateTime BucketStart(DateTime local, BucketSize bucket) => bucket switch
+    {
+        BucketSize.Minute => new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute, 0),
+        BucketSize.FiveMinutes => new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute / 5 * 5, 0),
+        BucketSize.FifteenMinutes => new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute / 15 * 15, 0),
+        BucketSize.Hour => new DateTime(local.Year, local.Month, local.Day, local.Hour, 0, 0),
+        _ => local.Date,
+    };
+
+    private static DateTime NextBucket(DateTime start, BucketSize bucket) => bucket switch
+    {
+        BucketSize.Minute => start.AddMinutes(1),
+        BucketSize.FiveMinutes => start.AddMinutes(5),
+        BucketSize.FifteenMinutes => start.AddMinutes(15),
+        BucketSize.Hour => start.AddHours(1),
+        _ => start.AddDays(1),
+    };
 
     private void SetMeta(string key, string value)
     {

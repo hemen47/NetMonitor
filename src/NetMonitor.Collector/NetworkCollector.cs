@@ -13,13 +13,13 @@ namespace NetMonitor.Collector;
 ///   2. Each TCP/UDP send or receive event gives a PID and a byte count.
 ///   3. Bytes are summed in memory per (minute, app).
 ///   4. Every 15 seconds the sums are written to SQLite.
-///   5. Every second the per-app speed is written to live.txt (see <see cref="LiveRates"/>).
+///   5. Every half second the per-app speed and running totals are written to live.txt (see <see cref="LiveRates"/>).
 /// </summary>
 internal sealed class NetworkCollector : IDisposable
 {
     private const string SessionName = "NetMonitorKernelSession";
     private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan LiveInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan LiveInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan CompactInterval = TimeSpan.FromHours(24);
     private static readonly TimeSpan KeepMinuteDetailFor = TimeSpan.FromDays(30);
 
@@ -31,6 +31,8 @@ internal sealed class NetworkCollector : IDisposable
 
     private Dictionary<(long Minute, AppIdentity App), Counter> _pending = new();
     private Dictionary<string, Counter> _live = new(StringComparer.OrdinalIgnoreCase);
+    // Bytes per app since the collector started. The app subtracts two readings to measure a recording.
+    private readonly Dictionary<string, Counter> _totals = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _lastLiveWrite = DateTime.UtcNow;
     private TraceEventSession? _session;
     private DateTime _lastCompact = DateTime.MinValue;
@@ -126,29 +128,42 @@ internal sealed class NetworkCollector : IDisposable
                 live = new Counter();
                 _live[app.Path] = live;
             }
+            if (!_totals.TryGetValue(app.Path, out var total))
+            {
+                total = new Counter();
+                _totals[app.Path] = total;
+            }
             if (sent)
             {
                 counter.Sent += size;
                 live.Sent += size;
+                total.Sent += size;
             }
             else
             {
                 counter.Received += size;
                 live.Received += size;
+                total.Received += size;
             }
         }
     }
 
-    /// <summary>Every second: writes the speed of each app that sent or received data.</summary>
+    /// <summary>
+    /// Every half second: writes the speed of each app and its running totals.
+    /// Every app seen since start is listed (idle ones with speed 0), so a reader can always
+    /// tell how many bytes an app moved between two readings.
+    /// </summary>
     private void LiveLoop(CancellationToken cancellation)
     {
         while (!cancellation.WaitHandle.WaitOne(LiveInterval))
         {
             Dictionary<string, Counter> batch;
+            List<(string Path, long Sent, long Received)> totals;
             lock (_pendingGate)
             {
                 batch = _live;
                 _live = new(StringComparer.OrdinalIgnoreCase);
+                totals = _totals.Select(kv => (kv.Key, kv.Value.Sent, kv.Value.Received)).ToList();
             }
 
             var now = DateTime.UtcNow;
@@ -156,12 +171,15 @@ internal sealed class NetworkCollector : IDisposable
             _lastLiveWrite = now;
             try
             {
-                LiveRates.Write(now, batch.Select(kv =>
-                    new AppRate(kv.Key, kv.Value.Sent / seconds, kv.Value.Received / seconds)));
+                LiveRates.Write(now, totals.Select(t =>
+                {
+                    batch.TryGetValue(t.Path, out var live);
+                    return new AppRate(t.Path, (live?.Sent ?? 0) / seconds, (live?.Received ?? 0) / seconds, t.Sent, t.Received);
+                }));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // The app may be reading the file at this moment: skip this second.
+                // The app may be reading the file at this moment: skip this write.
             }
         }
     }

@@ -3,16 +3,25 @@ using System.Text;
 
 namespace NetMonitor.Core;
 
-/// <summary>Current speed of one application, in bytes per second.</summary>
-public readonly record struct AppRate(string Path, double SentPerSecond, double ReceivedPerSecond);
+/// <summary>
+/// Current speed of one application, in bytes per second, and the bytes it has sent and
+/// received since the collector started (used to measure a recording exactly).
+/// </summary>
+public readonly record struct AppRate(string Path, double SentPerSecond, double ReceivedPerSecond,
+    long TotalSent = 0, long TotalReceived = 0)
+{
+    public bool IsActive => SentPerSecond >= 1 || ReceivedPerSecond >= 1;
+}
 
 /// <summary>
 /// Per-application speed, shared through a small text file that the collector rewrites
-/// every second (C:\ProgramData\NetMonitor\live.txt). Cheaper than the database for
-/// data that only matters for a second.
+/// every half second (C:\ProgramData\NetMonitor\live.txt). Cheaper than the database for
+/// data that only matters for a moment.
 ///
 /// Format: first line = Unix time in milliseconds of the sample,
-/// then one line per active app: "sent/s TAB received/s TAB path".
+/// then one line per app seen since the collector started:
+/// "sent/s TAB received/s TAB total sent TAB total received TAB path".
+/// The older 3-column form "sent/s TAB received/s TAB path" is still read (totals = 0).
 /// </summary>
 public static class LiveRates
 {
@@ -27,6 +36,8 @@ public static class LiveRates
         {
             text.Append(rate.SentPerSecond.ToString("0", CultureInfo.InvariantCulture)).Append('\t')
                 .Append(rate.ReceivedPerSecond.ToString("0", CultureInfo.InvariantCulture)).Append('\t')
+                .Append(rate.TotalSent.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                .Append(rate.TotalReceived.ToString(CultureInfo.InvariantCulture)).Append('\t')
                 .Append(rate.Path).Append('\n');
         }
 
@@ -59,12 +70,23 @@ public static class LiveRates
 
         for (int i = 1; i < lines.Length; i++)
         {
-            var parts = lines[i].Split('\t', 3);
-            if (parts.Length == 3 &&
-                double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double sent) &&
-                double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double received))
+            var parts = lines[i].Split('\t', 5);
+            if (parts.Length < 3 ||
+                !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double sent) ||
+                !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double received))
+                continue;
+
+            if (parts.Length == 5 &&
+                long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long totalSent) &&
+                long.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out long totalReceived))
             {
-                result[parts[2]] = new AppRate(parts[2], sent, received);
+                result[parts[4]] = new AppRate(parts[4], sent, received, totalSent, totalReceived);
+            }
+            else
+            {
+                // Old format: the path is the third column and may contain no tab.
+                string path = string.Join('\t', parts.Skip(2));
+                result[path] = new AppRate(path, sent, received);
             }
         }
         return result;

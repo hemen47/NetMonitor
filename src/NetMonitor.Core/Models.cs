@@ -6,7 +6,7 @@ public sealed record AppUsage(long AppId, string Name, string Path, long BytesSe
     public long Total => BytesSent + BytesReceived;
 }
 
-/// <summary>Traffic of one chart bucket (an hour or a day), in local time.</summary>
+/// <summary>Traffic of one chart bucket (a minute up to a day), in local time.</summary>
 public sealed record UsagePoint(DateTime LocalStart, long BytesSent, long BytesReceived);
 
 /// <summary>One row the collector writes: bytes of one app during one minute.</summary>
@@ -14,6 +14,9 @@ public readonly record struct UsageRow(long Minute, long AppId, long BytesSent, 
 
 public enum BucketSize
 {
+    Minute,
+    FiveMinutes,
+    FifteenMinutes,
     Hour,
     Day,
 }

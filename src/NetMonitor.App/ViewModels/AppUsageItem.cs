@@ -9,30 +9,45 @@ public sealed partial class AppUsageItem : ObservableObject
 {
     public AppUsageItem(AppUsage usage, ImageSource? icon, long largestTotal, Brush? sliceBrush)
     {
-        AppId = usage.AppId;
         Name = usage.Name;
         Path = usage.Path;
         Icon = icon;
+        Update(usage, largestTotal, sliceBrush);
+    }
+
+    /// <summary>Sets new totals in place, so the table keeps its selection and scroll position.</summary>
+    public void Update(AppUsage usage, long largestTotal, Brush? sliceBrush)
+    {
+        AppId = usage.AppId;
         BytesReceived = usage.BytesReceived;
         BytesSent = usage.BytesSent;
-        Total = usage.Total;
         Share = largestTotal > 0 ? 100.0 * usage.Total / largestTotal : 0;
         SliceBrush = sliceBrush;
     }
 
-    public long AppId { get; }
+    /// <summary>Database id of the app; 0 if the collector has not saved it yet.</summary>
+    public long AppId { get; private set; }
     public string Name { get; }
     public string Path { get; }
     public ImageSource? Icon { get; }
-    public long BytesReceived { get; }
-    public long BytesSent { get; }
-    public long Total { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DownloadText), nameof(Total), nameof(TotalText))]
+    private long _bytesReceived;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UploadText), nameof(Total), nameof(TotalText))]
+    private long _bytesSent;
+
+    public long Total => BytesSent + BytesReceived;
 
     /// <summary>0–100, relative to the biggest app, for the bar in the table.</summary>
-    public double Share { get; }
+    [ObservableProperty] private double _share;
 
     /// <summary>Color of this app's slice in the donut chart; null when it is grouped in "Other".</summary>
-    public Brush? SliceBrush { get; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BarBrush))]
+    private Brush? _sliceBrush;
 
     /// <summary>Bar color in the table: the slice color, or gray for apps in "Other".</summary>
     public Brush BarBrush => SliceBrush ?? OtherBrush;
@@ -50,7 +65,7 @@ public sealed partial class AppUsageItem : ObservableObject
     public string UploadText => ByteFormat.Format(BytesSent);
     public string TotalText => ByteFormat.Format(Total);
 
-    // ---------------------------------------------------------------- live speed (updated every second)
+    // ---------------------------------------------------------------- live speed (updated every half second)
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(LiveDownText), nameof(IsActive))]
