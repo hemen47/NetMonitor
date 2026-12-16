@@ -71,8 +71,9 @@
             <RowDefinition Height="Auto" />                <!-- status + settings -->
             <RowDefinition Height="Auto" />                <!-- speed strip -->
             <RowDefinition Height="Auto" />                <!-- date range -->
-            <RowDefinition Height="5*" MinHeight="260" />  <!-- apps: table + donut -->
-            <RowDefinition Height="4*" MinHeight="220" />  <!-- charts -->
+            <RowDefinition Height="5*" MinHeight="200" />  <!-- apps: table + donut -->
+            <RowDefinition Height="Auto" />                <!-- splitter: drag to resize -->
+            <RowDefinition Height="4*" MinHeight="200" />  <!-- charts -->
         </Grid.RowDefinitions>
 
         <ui:TitleBar Grid.Row="0" Title="NetMonitor">
@@ -169,7 +170,35 @@
                        Appearance="Transparent" VerticalAlignment="Center">
                 <ui:SymbolIcon Symbol="ArrowClockwise24" />
             </ui:Button>
-            <WrapPanel VerticalAlignment="Center">
+
+            <!-- Record mode: count only what happens between Start and Stop -->
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                <Ellipse Width="10" Height="10" Fill="#EF4444" Margin="0,0,8,0" VerticalAlignment="Center"
+                         Visibility="{Binding IsRecording, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding SessionText}" VerticalAlignment="Center" Margin="0,0,12,0"
+                           FontFamily="{StaticResource ReadingFont}" FontSize="14"
+                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                           Visibility="{Binding IsSessionView, Converter={StaticResource BoolToVisibility}}" />
+                <ui:Button Command="{Binding StartRecordingCommand}" Appearance="Primary"
+                           ToolTip="Count only the traffic from now until you press Stop"
+                           Visibility="{Binding CanRecord, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel Orientation="Horizontal">
+                        <ui:SymbolIcon Symbol="Record24" Margin="0,0,6,0" />
+                        <TextBlock Text="Record" />
+                    </StackPanel>
+                </ui:Button>
+                <ui:Button Command="{Binding StopRecordingCommand}" Appearance="Danger"
+                           Visibility="{Binding IsRecording, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel Orientation="Horizontal">
+                        <ui:SymbolIcon Symbol="Stop24" Margin="0,0,6,0" />
+                        <TextBlock Text="Stop" />
+                    </StackPanel>
+                </ui:Button>
+                <ui:Button Content="Back to dates" Command="{Binding CloseSessionCommand}" Margin="6,0,0,0"
+                           Visibility="{Binding HasStoppedSession, Converter={StaticResource BoolToVisibility}}" />
+            </StackPanel>
+
+            <WrapPanel VerticalAlignment="Center" IsEnabled="{Binding IsRangeView}">
                 <TextBlock Text="From" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource CaptionText}" />
                 <DatePicker SelectedDate="{Binding FromDate}" SelectedDateFormat="Short" Width="150" Margin="0,0,14,0" />
                 <TextBlock Text="to" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource CaptionText}" />
@@ -195,12 +224,12 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <DockPanel Margin="12,0,12,8">
-                        <TextBlock DockPanel.Dock="Right" Text="Select an app to chart it on its own"
+                        <TextBlock DockPanel.Dock="Right" Text="Select an app to chart it on its own · wheel zooms charts, drag pans"
                                    Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
                         <TextBlock Text="Applications" Style="{StaticResource SectionTitle}" />
                     </DockPanel>
 
-                    <!-- Rows are virtualized: only visible rows are drawn and updated each second. -->
+                    <!-- Rows are virtualized: only visible rows are drawn and updated each half second. -->
                     <DataGrid Grid.Row="1"
                               ItemsSource="{Binding Apps}"
                               SelectedItem="{Binding SelectedApp}"
@@ -282,7 +311,8 @@
                                       LegendPosition="Hidden"
                                       TooltipPosition="Center"
                                       Background="Transparent"
-                                      InitialRotation="-90" />
+                                      InitialRotation="-90"
+                                      AnimationsSpeed="00:00:00.250" />
                         <!-- Total in the hole of the donut -->
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                             <TextBlock Text="{Binding RangeTotal}" HorizontalAlignment="Center"
@@ -312,28 +342,46 @@
             </Border>
         </Grid>
 
-        <!-- Charts: usage over the selected range, and the last 60 seconds -->
-        <Grid Grid.Row="5" Margin="24,0,24,24">
+        <!-- Drag to give the table or the charts more room -->
+        <GridSplitter Grid.Row="5" Height="14" HorizontalAlignment="Stretch" Margin="24,-14,24,0"
+                      Background="Transparent" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"
+                      ToolTip="Drag to resize" Cursor="SizeNS" />
+
+        <!-- Charts: usage over the selected range (or the recording), and the last 5 minutes.
+             Mouse wheel zooms the time axis, dragging pans it. -->
+        <Grid Grid.Row="6" Margin="24,0,24,24">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="2*" />
-                <ColumnDefinition Width="*" MinWidth="280" />
+                <ColumnDefinition Width="*" MinWidth="300" />
+                <ColumnDefinition Width="14" />
+                <ColumnDefinition Width="*" MinWidth="300" />
             </Grid.ColumnDefinitions>
 
-            <Border Grid.Column="0" Style="{StaticResource Panel}" Margin="0,0,14,0" Padding="18,14,14,10">
+            <GridSplitter Grid.Column="1" Width="14" HorizontalAlignment="Stretch" Background="Transparent"
+                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                          ToolTip="Drag to resize" Cursor="SizeWE" />
+
+            <Border Grid.Column="0" Style="{StaticResource Panel}" Padding="18,14,14,10">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,6">
+                        <ui:Button DockPanel.Dock="Right" Command="{Binding ResetReportZoomCommand}"
+                                   Appearance="Transparent" ToolTip="Reset zoom" Padding="6">
+                            <ui:SymbolIcon Symbol="ZoomFit24" />
+                        </ui:Button>
+                        <ComboBox DockPanel.Dock="Right" ItemsSource="{Binding BarSizes}" SelectedItem="{Binding SelectedBarSize}"
+                                  ToolTip="Bar size" MinWidth="120" Margin="6,0" VerticalAlignment="Center"
+                                  Visibility="{Binding IsRangeView, Converter={StaticResource BoolToVisibility}}" />
                         <ui:Button DockPanel.Dock="Right" Content="Show all apps"
                                    Command="{Binding ClearAppFilterCommand}" Appearance="Transparent"
                                    Visibility="{Binding HasSelectedApp, Converter={StaticResource BoolToVisibility}}" />
-                        <!-- Series key: a short line in each signal color -->
+                        <!-- Series key: a small square in each signal color -->
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <Border Width="14" Height="3" CornerRadius="1.5" Background="{StaticResource DownloadBrush}" Margin="0,0,6,0" />
+                            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource DownloadBrush}" Margin="0,0,6,0" />
                             <TextBlock Text="Download" Style="{StaticResource CaptionText}" Margin="0,0,14,0" />
-                            <Border Width="14" Height="3" CornerRadius="1.5" Background="{StaticResource UploadBrush}" Margin="0,0,6,0" />
+                            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource UploadBrush}" Margin="0,0,6,0" />
                             <TextBlock Text="Upload" Style="{StaticResource CaptionText}" />
                         </StackPanel>
                         <TextBlock VerticalAlignment="Center">
@@ -345,28 +393,35 @@
                                         Series="{Binding ReportSeries}"
                                         XAxes="{Binding ReportXAxes}"
                                         YAxes="{Binding ReportYAxes}"
+                                        ZoomMode="X"
                                         LegendPosition="Hidden"
                                         TooltipPosition="Top"
+                                        AnimationsSpeed="00:00:00.250"
                                         Background="Transparent" />
                 </Grid>
             </Border>
 
-            <Border Grid.Column="1" Style="{StaticResource Panel}" Padding="18,14,14,10">
+            <Border Grid.Column="2" Style="{StaticResource Panel}" Padding="18,14,14,10">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,6">
-                        <TextBlock DockPanel.Dock="Right" Style="{StaticResource CaptionText}" VerticalAlignment="Center">
+                        <ui:Button DockPanel.Dock="Right" Command="{Binding ResetLiveZoomCommand}"
+                                   Appearance="Transparent" ToolTip="Reset zoom" Padding="6">
+                            <ui:SymbolIcon Symbol="ZoomFit24" />
+                        </ui:Button>
+                        <TextBlock DockPanel.Dock="Right" Style="{StaticResource CaptionText}" VerticalAlignment="Center" Margin="0,0,8,0">
                             <Run Text="Peak " /><Run Text="{Binding PeakSpeed, Mode=OneWay}" />
                         </TextBlock>
-                        <TextBlock Text="Last 60 seconds" Style="{StaticResource SectionTitle}" />
+                        <TextBlock Text="{Binding LiveTitle}" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" />
                     </DockPanel>
                     <lvc:CartesianChart Grid.Row="1"
                                         Series="{Binding LiveSeries}"
                                         XAxes="{Binding LiveXAxes}"
                                         YAxes="{Binding LiveYAxes}"
+                                        ZoomMode="X"
                                         TooltipPosition="Hidden"
                                         Background="Transparent"
                                         AnimationsSpeed="00:00:00" />

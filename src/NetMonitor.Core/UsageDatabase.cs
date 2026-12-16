@@ -152,6 +152,99 @@ public sealed class UsageDatabase : IDisposable
         tx.Commit();
     }
 
+    /// <summary>
+    /// One-time fix for data recorded before relays were handled (see <see cref="ProxyRelays"/>).
+    /// Traffic through a TUN adapter was counted for the app and again for the relay. For each
+    /// stored minute, takes off the relays up to what the other apps moved in that minute, for
+    /// download and upload apart. Saves a copy of the database first (usage.before-relay-fix.db).
+    /// Returns a summary, or null when there was nothing to do.
+    /// </summary>
+    public string? RepairRelayDoubleCounting(Func<string, bool> isRelay)
+    {
+        const string MetaKey = "relay_repair_v1";
+        if (GetMeta(MetaKey) is not null)
+            return null;
+        long before = ToUnixMinute(DateTime.UtcNow);
+
+        var relayIds = GetApps().Where(kv => isRelay(kv.Key)).Select(kv => kv.Value.Id).ToHashSet();
+        var systemIds = GetApps().Where(kv => kv.Key == "System").Select(kv => kv.Value.Id).ToHashSet();
+        if (relayIds.Count == 0)
+        {
+            SetMeta(MetaKey, before.ToString(CultureInfo.InvariantCulture));
+            return null;
+        }
+
+        string backup = Path.Combine(AppPaths.DataDirectory, "usage.before-relay-fix.db");
+        if (!File.Exists(backup))
+        {
+            using var copy = _connection.CreateCommand();
+            copy.CommandText = "VACUUM INTO $path;";
+            copy.Parameters.AddWithValue("$path", backup);
+            copy.ExecuteNonQuery();
+        }
+
+        // minute -> relay rows, and what the other apps moved
+        var minutes = new Dictionary<long, (List<(long App, long Sent, long Recv)> Relays, long OtherSent, long OtherRecv)>();
+        using (var read = _connection.CreateCommand())
+        {
+            read.CommandText = "SELECT minute, app_id, sent, recv FROM usage WHERE minute < $before;";
+            read.Parameters.AddWithValue("$before", before);
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+            {
+                long minute = reader.GetInt64(0), app = reader.GetInt64(1), sent = reader.GetInt64(2), recv = reader.GetInt64(3);
+                if (!minutes.TryGetValue(minute, out var m))
+                    m = ([], 0, 0);
+                if (relayIds.Contains(app))
+                    m.Relays.Add((app, sent, recv));
+                else if (!systemIds.Contains(app))
+                    m = (m.Relays, m.OtherSent + sent, m.OtherRecv + recv);
+                minutes[minute] = m;
+            }
+        }
+
+        long removedSent = 0, removedRecv = 0, relaySentBefore = 0, relayRecvBefore = 0;
+        using var tx = _connection.BeginTransaction();
+        using var update = _connection.CreateCommand();
+        update.Transaction = tx;
+        update.CommandText = "UPDATE usage SET sent = $sent, recv = $recv WHERE minute = $minute AND app_id = $app;";
+        var pSent = update.Parameters.Add("$sent", SqliteType.Integer);
+        var pRecv = update.Parameters.Add("$recv", SqliteType.Integer);
+        var pMinute = update.Parameters.Add("$minute", SqliteType.Integer);
+        var pApp = update.Parameters.Add("$app", SqliteType.Integer);
+
+        foreach (var (minute, m) in minutes)
+        {
+            if (m.Relays.Count == 0)
+                continue;
+            long relaySent = m.Relays.Sum(r => r.Sent), relayRecv = m.Relays.Sum(r => r.Recv);
+            relaySentBefore += relaySent;
+            relayRecvBefore += relayRecv;
+            long takeSent = Math.Min(m.OtherSent, relaySent), takeRecv = Math.Min(m.OtherRecv, relayRecv);
+            if (takeSent == 0 && takeRecv == 0)
+                continue;
+            foreach (var r in m.Relays)
+            {
+                long s = relaySent > 0 ? Math.Min(r.Sent, (long)((double)takeSent * r.Sent / relaySent)) : 0;
+                long v = relayRecv > 0 ? Math.Min(r.Recv, (long)((double)takeRecv * r.Recv / relayRecv)) : 0;
+                if (s == 0 && v == 0)
+                    continue;
+                pSent.Value = r.Sent - s;
+                pRecv.Value = r.Recv - v;
+                pMinute.Value = minute;
+                pApp.Value = r.App;
+                update.ExecuteNonQuery();
+                removedSent += s;
+                removedRecv += v;
+            }
+        }
+        tx.Commit();
+        SetMeta(MetaKey, before.ToString(CultureInfo.InvariantCulture));
+
+        return $"Relay fix: relays had {ByteFormat.Format(relayRecvBefore)} down / {ByteFormat.Format(relaySentBefore)} up; " +
+               $"removed {ByteFormat.Format(removedRecv)} down / {ByteFormat.Format(removedSent)} up counted twice. Backup: {backup}";
+    }
+
     // ---------------------------------------------------------------- reading (UI)
 
     /// <summary>Per-app totals between two local times (end exclusive), biggest first.</summary>

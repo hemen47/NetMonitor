@@ -35,6 +35,29 @@ Startup:
 
 Data: rows are per minute for 30 days, then merged into 15-minute rows.
 
+## Proxy and VPN apps (v2rayN, xray, sing-box, ...)
+
+When a proxy carries an app's traffic, Windows reports the same bytes twice: once for the app
+(through the TUN adapter, or to the local proxy port such as `127.0.0.1:10808`), and again for the
+relay (xray, sing-box, ...) when it sends them on to the server. NetMonitor charges the bytes to the app,
+and keeps for the relay only what is left over: protocol overhead and traffic that came from
+elsewhere (for example other devices using the proxy). Android does the same for VPN apps.
+
+- Known relays are listed in `src/NetMonitor.Core/ProxyRelays.cs`.
+- Tunnel adapters (Wintun, sing-tun, Tailscale) are left out of the live speed, so it is not doubled either.
+- Version 0.2.0 fixes older data once, when the collector starts: for each stored minute it takes off
+  the relays up to what the other apps moved. A copy of the database is saved first as
+  `C:\ProgramData\NetMonitor\usage.before-relay-fix.db`. The result is written to `collector.log`.
+
+## Using the app
+
+- **Charts:** mouse wheel zooms the time axis, dragging pans it, the zoom button resets it. Drag the gap
+  between the table and the charts, or between the two charts, to resize them.
+- **Over time:** download and upload bars. Pick the bar size (15 minutes, hour, day) or leave it on Auto.
+- **Last 5 minutes:** live speed, one point per second.
+- **Record:** press Record, do something, press Stop. The table, donut and bars then show only that
+  session. "Back to dates" returns to the date range. A recording is not saved.
+
 ## Requirements
 
 - Windows 10/11, an administrator account
@@ -87,6 +110,9 @@ The installer is not code-signed. On another PC, after downloading it, Windows S
 - ETW counts TCP/UDP payload bytes, so totals are a little lower than your router or ISP reports.
 - Traffic to the PC itself (127.0.0.1 / ::1) is ignored.
 - Nothing is recorded while the collector is not running.
-- The live speed (top cards) comes from the network adapters and includes all apps.
-- Per-app live speed ("Now" columns) comes from the collector, which rewrites `C:\ProgramData\NetMonitor\live.txt` every second. It is empty while the collector is not running.
+- The live speed (top cards) comes from the network adapters that have a gateway and includes all apps.
+- The repair of old data is an estimate: traffic of other apps that did not go through the proxy
+  in the same minute (LAN copies, for example) is also taken off the relays, and minutes where only
+  the system proxy was used (no TUN) lose some relay traffic they really had.
+- Per-app live speed ("Now" columns) comes from the collector, which rewrites `C:\ProgramData\NetMonitor\live.txt` every half second. It is empty while the collector is not running.
 - Any local user can read and change the files in `C:\ProgramData\NetMonitor`, because the app (not elevated) must read the database.

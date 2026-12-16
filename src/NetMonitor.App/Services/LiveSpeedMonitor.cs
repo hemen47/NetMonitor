@@ -1,5 +1,7 @@
 using System;
+using System.Linq;
 using System.Net.NetworkInformation;
+using NetMonitor.Core;
 
 namespace NetMonitor.App.Services;
 
@@ -30,14 +32,32 @@ public sealed class LiveSpeedMonitor
         return (down, up);
     }
 
-    private static (long Received, long Sent) ReadTotals()
+    // Which adapters count is slow to work out (gateway lookup), so it is cached and
+    // refreshed when the network changes, or every 30 seconds at most.
+    private static readonly TimeSpan AdapterListMaxAge = TimeSpan.FromSeconds(30);
+    private NetworkInterface[] _adapters = [];
+    private DateTime _adaptersRead;
+    private volatile bool _networkChanged = true;
+
+    public LiveSpeedMonitor()
     {
-        long received = 0, sent = 0;
-        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        NetworkChange.NetworkAddressChanged += (_, _) => _networkChanged = true;
+        NetworkChange.NetworkAvailabilityChanged += (_, _) => _networkChanged = true;
+    }
+
+    private (long Received, long Sent) ReadTotals()
+    {
+        if (_networkChanged || DateTime.UtcNow - _adaptersRead > AdapterListMaxAge)
         {
-            if (adapter.OperationalStatus != OperationalStatus.Up ||
-                adapter.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
-                continue;
+            _networkChanged = false;
+            _adaptersRead = DateTime.UtcNow;
+            // Real adapters only: traffic on TUN/VPN adapters is counted again when the relay sends it out.
+            _adapters = NetworkInterface.GetAllNetworkInterfaces().Where(NetworkAdapters.IsInternetAdapter).ToArray();
+        }
+
+        long received = 0, sent = 0;
+        foreach (var adapter in _adapters)
+        {
             try
             {
                 var stats = adapter.GetIPStatistics();
@@ -47,6 +67,7 @@ public sealed class LiveSpeedMonitor
             catch (NetworkInformationException)
             {
                 // Adapter disappeared while reading.
+                _networkChanged = true;
             }
         }
         return (received, sent);
