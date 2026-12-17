@@ -87,6 +87,12 @@
             <ui:ToggleSwitch DockPanel.Dock="Right"
                              Content="Start with Windows"
                              IsChecked="{Binding StartWithWindows}" />
+            <!-- How often speeds, the live chart and a recording update -->
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,24,0">
+                <TextBlock Text="Update every" Style="{StaticResource CaptionText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ComboBox ItemsSource="{Binding UpdateIntervals}" SelectedItem="{Binding SelectedUpdateInterval}"
+                          MinWidth="90" ToolTip="Per-app speeds come from the collector every 0.5 s" />
+            </StackPanel>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse Width="8" Height="8" Margin="0,0,8,0">
                     <Ellipse.Style>
@@ -178,7 +184,7 @@
                 <TextBlock Text="{Binding SessionText}" VerticalAlignment="Center" Margin="0,0,12,0"
                            FontFamily="{StaticResource ReadingFont}" FontSize="14"
                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                           Visibility="{Binding IsSessionView, Converter={StaticResource BoolToVisibility}}" />
+                           Visibility="{Binding HasSession, Converter={StaticResource BoolToVisibility}}" />
                 <ui:Button Command="{Binding StartRecordingCommand}" Appearance="Primary"
                            ToolTip="Count only the traffic from now until you press Stop"
                            Visibility="{Binding CanRecord, Converter={StaticResource BoolToVisibility}}">
@@ -194,8 +200,17 @@
                         <TextBlock Text="Stop" />
                     </StackPanel>
                 </ui:Button>
-                <ui:Button Content="Back to dates" Command="{Binding CloseSessionCommand}" Margin="6,0,0,0"
-                           Visibility="{Binding HasStoppedSession, Converter={StaticResource BoolToVisibility}}" />
+                <ui:Button Content="Show recording" Command="{Binding ShowSessionCommand}" Margin="6,0,0,0"
+                           ToolTip="Show only what was counted during the recording"
+                           Visibility="{Binding CanShowSession, Converter={StaticResource BoolToVisibility}}" />
+                <ui:Button Content="Show dates" Command="{Binding ShowDatesCommand}" Margin="6,0,0,0"
+                           ToolTip="Show the selected days; a running recording keeps counting"
+                           Visibility="{Binding IsSessionView, Converter={StaticResource BoolToVisibility}}" />
+                <ui:Button Command="{Binding CloseSessionCommand}" Margin="6,0,0,0" Appearance="Transparent"
+                           ToolTip="Discard this recording"
+                           Visibility="{Binding HasStoppedSession, Converter={StaticResource BoolToVisibility}}">
+                    <ui:SymbolIcon Symbol="Dismiss24" />
+                </ui:Button>
             </StackPanel>
 
             <WrapPanel VerticalAlignment="Center" IsEnabled="{Binding IsRangeView}">
@@ -224,7 +239,7 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <DockPanel Margin="12,0,12,8">
-                        <TextBlock DockPanel.Dock="Right" Text="Select an app to chart it on its own · wheel zooms charts, drag pans"
+                        <TextBlock DockPanel.Dock="Right" Text="Select an app to chart it on its own (both charts) · wheel zooms, drag pans"
                                    Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
                         <TextBlock Text="Applications" Style="{StaticResource SectionTitle}" />
                     </DockPanel>

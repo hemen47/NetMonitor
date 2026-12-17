@@ -16,6 +16,12 @@ using SkiaSharp;
 
 namespace NetMonitor.App.ViewModels;
 
+/// <summary>A choice in the "update every" box.</summary>
+public sealed record UpdateIntervalOption(string Label, int Milliseconds)
+{
+    public override string ToString() => Label;
+}
+
 /// <summary>
 /// Everything the main window shows. The window binds to these properties (MVVM pattern):
 /// this class holds no UI elements, only data and commands.
@@ -23,20 +29,15 @@ namespace NetMonitor.App.ViewModels;
 /// Two views share the table, donut and "over time" chart:
 ///   - range view: totals from the database for the selected days;
 ///   - session view: what each app moved since "Record" was pressed, from the collector's live totals.
+/// A recording only reads the collector's live totals: it never changes what is stored, and it keeps
+/// running while the range view is shown.
 /// </summary>
 public partial class MainViewModel : ObservableObject, IDisposable
 {
-    /// <summary>How often the speed readings, the live chart and a recording update.</summary>
-    private static readonly TimeSpan LiveInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan LiveWindow = TimeSpan.FromMinutes(5);
-    /// <summary>The live chart gets one point per second (the average of two ticks): 300 points, cheap to draw.</summary>
-    private static readonly TimeSpan LiveChartStep = TimeSpan.FromSeconds(1);
-    // +1 so the minute labels land on whole minutes: -5:00 ... now.
-    private static readonly int LivePoints = (int)(LiveWindow / LiveChartStep) + 1;
-    private static readonly int TicksPerChartPoint = (int)(LiveChartStep / LiveInterval);
 
-    /// <summary>While recording, the table updates every tick; donut and chart every few ticks.</summary>
-    private const int SessionChartEveryTicks = 4;
+    /// <summary>While recording, the table updates every tick; donut and chart about every 2 seconds.</summary>
+    private static readonly TimeSpan SessionChartEvery = TimeSpan.FromSeconds(2);
 
     private const int PieSlices = 8; // biggest apps get a slice, the rest are "Other"
     private static readonly TimeSpan LiveRatesMaxAge = TimeSpan.FromSeconds(4);
@@ -69,11 +70,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly IconCache _icons = new();
     private readonly DispatcherTimer _liveTimer;
     private readonly DispatcherTimer _refreshTimer;
-    private readonly ObservableCollection<double> _liveDown = new(Enumerable.Repeat(0.0, LivePoints));
-    private readonly ObservableCollection<double> _liveUp = new(Enumerable.Repeat(0.0, LivePoints));
     private bool _suspendRefresh;
-    private double _pendingDown, _pendingUp;
-    private int _pendingTicks;
 
     /// <summary>Raised every tick with the current download/upload speed (bytes/s).</summary>
     public event Action<double, double>? LiveSpeedUpdated;
@@ -82,24 +79,21 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         _startWithWindows = StartupManager.IsEnabled();
 
-        LiveSeries =
-        [
-            MakeLine("Download", _liveDown, DownloadColor),
-            MakeLine("Upload", _liveUp, UploadColor),
-        ];
-        LiveXAxes =
-        [
-            new Axis
-            {
-                LabelsPaint = new SolidColorPaint(LabelColor),
-                TextSize = 11,
-                SeparatorsPaint = null,
-                MinStep = 60 / LiveChartStep.TotalSeconds, // a label every minute
-                ForceStepToMin = true,
-                Labeler = v => FormatAgo((LivePoints - 1 - v) * LiveChartStep.TotalSeconds),
-                MinZoomDelta = 10, // 10 seconds
-            },
-        ];
+        int savedMs = UserSettings.GetInt("UpdateIntervalMs", 500);
+        _selectedUpdateInterval = UpdateIntervals.FirstOrDefault(o => o.Milliseconds == savedMs) ?? UpdateIntervals[1];
+
+        _liveDownSeries = MakeLine("Download", DownloadColor);
+        _liveUpSeries = MakeLine("Upload", UploadColor);
+        LiveSeries = [_liveDownSeries, _liveUpSeries];
+        _liveX = new Axis
+        {
+            LabelsPaint = new SolidColorPaint(LabelColor),
+            TextSize = 11,
+            SeparatorsPaint = null,
+            ForceStepToMin = true,
+            Labeler = v => FormatAgo((LivePoints - 1 - v) * ChartStep.TotalSeconds),
+        };
+        LiveXAxes = [_liveX];
         LiveYAxes =
         [
             new Axis
@@ -112,8 +106,31 @@ public partial class MainViewModel : ObservableObject, IDisposable
             },
         ];
 
-        _liveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = LiveInterval };
+        _downBars = MakeBars("Download", DownloadColor);
+        _upBars = MakeBars("Upload", UploadColor);
+        ReportSeries = [_downBars, _upBars];
+        _reportX = new Axis
+        {
+            LabelsPaint = new SolidColorPaint(LabelColor),
+            TextSize = 12,
+            SeparatorsPaint = null,
+            MinZoomDelta = 3,
+        };
+        _reportY = new Axis
+        {
+            NamePaint = new SolidColorPaint(LabelColor),
+            LabelsPaint = new SolidColorPaint(LabelColor),
+            SeparatorsPaint = new SolidColorPaint(GridColor),
+            TextSize = 12,
+            NameTextSize = 12,
+            MinLimit = 0,
+        };
+        ReportXAxes = [_reportX];
+        ReportYAxes = [_reportY];
+
+        _liveTimer = new DispatcherTimer(DispatcherPriority.Background);
         _liveTimer.Tick += (_, _) => UpdateLive();
+        ApplyUpdateInterval();
         _liveTimer.Start();
 
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
@@ -131,11 +148,63 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _collectorStatus = "Checking collector…";
     [ObservableProperty] private string _peakSpeed = "—";
     [ObservableProperty] private int _activeApps;
+    [ObservableProperty] private string _liveTitle = "Last 5 minutes";
 
     public ISeries[] LiveSeries { get; }
     public Axis[] LiveXAxes { get; }
     public Axis[] LiveYAxes { get; }
-    public string LiveTitle => $"Last {LiveWindow.TotalMinutes:0} minutes";
+
+    private readonly LineSeries<double> _liveDownSeries;
+    private readonly LineSeries<double> _liveUpSeries;
+    private readonly Axis _liveX;
+
+    /// <summary>Choices for how often speeds, the live chart and a recording update.</summary>
+    public IReadOnlyList<UpdateIntervalOption> UpdateIntervals { get; } =
+    [
+        new("0.25 s", 250),
+        new("0.5 s", 500),
+        new("1 s", 1000),
+        new("2 s", 2000),
+        new("5 s", 5000),
+    ];
+
+    [ObservableProperty] private UpdateIntervalOption _selectedUpdateInterval;
+
+    partial void OnSelectedUpdateIntervalChanged(UpdateIntervalOption value)
+    {
+        UserSettings.SetInt("UpdateIntervalMs", value.Milliseconds);
+        ApplyUpdateInterval();
+    }
+
+    private TimeSpan LiveInterval => TimeSpan.FromMilliseconds(SelectedUpdateInterval.Milliseconds);
+    /// <summary>The live chart gets one point per second (or per tick, if ticks are slower): few points, cheap to draw.</summary>
+    private TimeSpan ChartStep => LiveInterval < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : LiveInterval;
+    // +1 so the minute labels land on whole minutes: -5:00 ... now.
+    private int LivePoints => (int)(LiveWindow / ChartStep) + 1;
+    private int TicksPerChartPoint => Math.Max(1, (int)Math.Round(ChartStep / LiveInterval));
+
+    /// <summary>One reading of the live timer: the PC's speed and each busy app's speed.</summary>
+    private readonly record struct LiveSample(DateTime Utc, double Down, double Up, Dictionary<string, (double Down, double Up)> Apps);
+
+    /// <summary>The last five minutes of readings, so the live chart can be redrawn for any app.</summary>
+    private readonly Queue<LiveSample> _history = new();
+    private double _pendingDown, _pendingUp;
+    private int _pendingTicks;
+    private ObservableCollection<double> _liveDown = new();
+    private ObservableCollection<double> _liveUp = new();
+    /// <summary>The app the live chart shows, or null for the whole PC.</summary>
+    private string? _liveAppPath;
+    private string? _liveAppName;
+    private int _tick;
+
+    private void ApplyUpdateInterval()
+    {
+        _liveTimer.Interval = LiveInterval;
+        _liveX.MinStep = 60 / ChartStep.TotalSeconds; // a label every minute
+        _liveX.MinZoomDelta = Math.Max(3, 10 / ChartStep.TotalSeconds);
+        ResetZoom(_liveX);
+        RebuildLiveChart();
+    }
 
     private void UpdateLive()
     {
@@ -143,24 +212,91 @@ public partial class MainViewModel : ObservableObject, IDisposable
         DownloadSpeed = ByteFormat.FormatRate(down);
         UploadSpeed = ByteFormat.FormatRate(up);
 
-        _pendingDown += down;
-        _pendingUp += up;
+        var rates = LiveRates.Read(LiveRatesMaxAge);
+        var apps = new Dictionary<string, (double Down, double Up)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rate in rates.Values)
+            if (rate.IsActive)
+                apps[rate.Path] = (rate.ReceivedPerSecond, rate.SentPerSecond);
+
+        var now = DateTime.UtcNow;
+        var sample = new LiveSample(now, down, up, apps);
+        _history.Enqueue(sample);
+        while (_history.Count > 0 && now - _history.Peek().Utc > LiveWindow + ChartStep)
+            _history.Dequeue();
+
+        var (chartDown, chartUp) = Pick(sample);
+        _pendingDown += chartDown;
+        _pendingUp += chartUp;
         if (++_pendingTicks >= TicksPerChartPoint)
         {
-            _liveDown.RemoveAt(0);
+            if (_liveDown.Count > 0)
+            {
+                _liveDown.RemoveAt(0);
+                _liveUp.RemoveAt(0);
+            }
             _liveDown.Add(_pendingDown / _pendingTicks);
-            _liveUp.RemoveAt(0);
             _liveUp.Add(_pendingUp / _pendingTicks);
             _pendingDown = _pendingUp = 0;
             _pendingTicks = 0;
-            PeakSpeed = ByteFormat.FormatRate(Math.Max(_liveDown.Max(), _liveUp.Max()));
+            UpdatePeak();
         }
 
-        var rates = LiveRates.Read(LiveRatesMaxAge);
+        _tick++;
         if (_session is not null && IsRecording)
             RecordTick(rates);
         UpdateAppRates(rates);
         LiveSpeedUpdated?.Invoke(down, up);
+    }
+
+    /// <summary>The speed the live chart shows from one reading: the PC's, or the selected app's.</summary>
+    private (double Down, double Up) Pick(LiveSample sample)
+    {
+        if (_liveAppPath is null)
+            return (sample.Down, sample.Up);
+        return sample.Apps.TryGetValue(_liveAppPath, out var app) ? app : (0, 0);
+    }
+
+    /// <summary>Redraws the whole live chart from the saved readings (new app selected, or new update interval).</summary>
+    private void RebuildLiveChart()
+    {
+        int n = LivePoints;
+        var down = new double[n];
+        var up = new double[n];
+        var count = new int[n];
+        var now = DateTime.UtcNow;
+        double step = ChartStep.TotalSeconds;
+        foreach (var sample in _history)
+        {
+            int i = n - 1 - (int)((now - sample.Utc).TotalSeconds / step);
+            if (i < 0 || i >= n)
+                continue;
+            var (d, u) = Pick(sample);
+            down[i] += d;
+            up[i] += u;
+            count[i]++;
+        }
+        for (int i = 0; i < n; i++)
+        {
+            if (count[i] == 0)
+                continue;
+            down[i] /= count[i];
+            up[i] /= count[i];
+        }
+
+        _liveDown = new ObservableCollection<double>(down);
+        _liveUp = new ObservableCollection<double>(up);
+        _liveDownSeries.Values = _liveDown;
+        _liveUpSeries.Values = _liveUp;
+        _pendingDown = _pendingUp = 0;
+        _pendingTicks = 0;
+        LiveTitle = $"Last {LiveWindow.TotalMinutes:0} minutes · " + (_liveAppName ?? "whole PC");
+        UpdatePeak();
+    }
+
+    private void UpdatePeak()
+    {
+        double peak = Math.Max(_liveDown.DefaultIfEmpty().Max(), _liveUp.DefaultIfEmpty().Max());
+        PeakSpeed = ByteFormat.FormatRate(peak);
     }
 
     /// <summary>
@@ -196,18 +332,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly Dictionary<string, DateTime> _lastActive = new(StringComparer.OrdinalIgnoreCase);
 
     [RelayCommand]
-    private void ResetLiveZoom() => ResetZoom(LiveXAxes);
+    private void ResetLiveZoom() => ResetZoom(_liveX);
 
     [RelayCommand]
-    private void ResetReportZoom() => ResetZoom(ReportXAxes);
+    private void ResetReportZoom() => ResetZoom(_reportX);
 
-    private static void ResetZoom(Axis[] axes)
+    private static void ResetZoom(Axis axis)
     {
-        foreach (var axis in axes)
-        {
-            axis.MinLimit = null;
-            axis.MaxLimit = null;
-        }
+        axis.MinLimit = null;
+        axis.MaxLimit = null;
     }
 
     // ---------------------------------------------------------------- settings
@@ -230,11 +363,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _rangeUpload = "—";
     [ObservableProperty] private string _rangeTotal = "—";
     [ObservableProperty] private string _rangeLabel = "Today";
-    [ObservableProperty] private ISeries[] _reportSeries = [];
     [ObservableProperty] private ISeries[] _pieSeries = [];
     [ObservableProperty] private IReadOnlyList<PieSliceItem> _pieLegend = [];
-    [ObservableProperty] private Axis[] _reportXAxes = [new Axis()];
-    [ObservableProperty] private Axis[] _reportYAxes = [new Axis()];
+
+    // The chart, its series and its axes are made once and only their values change, so a refresh
+    // keeps the zoom the user chose. The zoom resets only when the user picks other days or bar size.
+    public ISeries[] ReportSeries { get; }
+    public Axis[] ReportXAxes { get; }
+    public Axis[] ReportYAxes { get; }
+    private readonly StackedColumnSeries<double> _downBars;
+    private readonly StackedColumnSeries<double> _upBars;
+    private readonly Axis _reportX;
+    private readonly Axis _reportY;
+    private string _reportUnit = "B";
 
     /// <summary>Bar size choices for the "over time" chart.</summary>
     public IReadOnlyList<string> BarSizes { get; } = ["Auto", "15 minutes", "Hour", "Day"];
@@ -248,12 +389,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
     partial void OnToDateChanged(DateTime? value) => RefreshIfAllowed();
     partial void OnSelectedBarSizeChanged(string value)
     {
-        if (!_suspendRefresh && !IsSessionView)
-            RefreshChart();
+        if (_suspendRefresh || IsSessionView)
+            return;
+        ResetZoom(_reportX);
+        RefreshChart();
     }
 
     partial void OnSelectedAppChanged(AppUsageItem? value)
     {
+        // The live chart follows the selection, also when a refresh drops the selected app.
+        if (!string.Equals(value?.Path, _liveAppPath, StringComparison.OrdinalIgnoreCase))
+        {
+            _liveAppPath = value?.Path;
+            _liveAppName = value?.Name;
+            RebuildLiveChart();
+        }
+
         if (_suspendRefresh)
             return;
         if (IsSessionView)
@@ -296,13 +447,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
         FromDate = from;
         ToDate = to;
         _suspendRefresh = false;
+        ResetZoom(_reportX);
         Refresh();
     }
 
     private void RefreshIfAllowed()
     {
-        if (!_suspendRefresh)
-            Refresh();
+        if (_suspendRefresh)
+            return;
+        ResetZoom(_reportX);
+        Refresh();
     }
 
     /// <summary>Every 30 s: update status, and the report if it includes today.</summary>
@@ -430,10 +584,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Live chart line: straight segments and a flat fill, cheap to redraw every second.</summary>
-    private static LineSeries<double> MakeLine(string name, IReadOnlyCollection<double> values, SKColor color) => new()
+    private static LineSeries<double> MakeLine(string name, SKColor color) => new()
     {
         Name = name,
-        Values = values,
+        Values = Array.Empty<double>(),
         GeometrySize = 0,
         GeometryStroke = null,
         GeometryFill = null,
@@ -443,52 +597,33 @@ public partial class MainViewModel : ObservableObject, IDisposable
         AnimationsSpeed = TimeSpan.Zero,
     };
 
-    /// <summary>Download and upload bars side by side, one pair per bucket.</summary>
+    /// <summary>One part of a stacked bar: download at the bottom, upload on top.</summary>
+    private StackedColumnSeries<double> MakeBars(string name, SKColor color) => new()
+    {
+        Name = name,
+        Values = Array.Empty<double>(),
+        Fill = new SolidColorPaint(color),
+        Stroke = null,
+        Rx = 2,
+        Ry = 2,
+        MaxBarWidth = 26,
+        Padding = 2,
+        YToolTipLabelFormatter = p => $"{p.Model:0.##} {_reportUnit}",
+    };
+
+    /// <summary>Download and upload stacked in one bar per bucket.</summary>
     private void ShowBars(IReadOnlyList<UsagePoint> points, IReadOnlyList<string> labels, string title)
     {
-        long max = points.Count > 0 ? points.Max(p => Math.Max(p.BytesReceived, p.BytesSent)) : 0;
+        long max = points.Count > 0 ? points.Max(p => p.BytesReceived + p.BytesSent) : 0;
         var (divisor, unit) = ByteFormat.PickUnit(max);
         ChartTitle = title;
+        _reportUnit = unit;
 
-        ColumnSeries<double> Bars(string name, Func<UsagePoint, long> pick, SKColor color) => new()
-        {
-            Name = name,
-            Values = points.Select(p => Math.Round(pick(p) / divisor, 2)).ToArray(),
-            Fill = new SolidColorPaint(color),
-            Stroke = null,
-            Rx = 2,
-            Ry = 2,
-            MaxBarWidth = 22,
-            Padding = 1,
-            YToolTipLabelFormatter = p => $"{p.Model:0.##} {unit}",
-        };
-        ReportSeries = [Bars("Download", p => p.BytesReceived, DownloadColor), Bars("Upload", p => p.BytesSent, UploadColor)];
-
-        ReportXAxes =
-        [
-            new Axis
-            {
-                Labels = labels.ToArray(),
-                LabelsPaint = new SolidColorPaint(LabelColor),
-                TextSize = 12,
-                LabelsRotation = points.Count > 16 ? -45 : 0,
-                SeparatorsPaint = null,
-                MinZoomDelta = 3,
-            },
-        ];
-        ReportYAxes =
-        [
-            new Axis
-            {
-                Name = unit,
-                NamePaint = new SolidColorPaint(LabelColor),
-                LabelsPaint = new SolidColorPaint(LabelColor),
-                SeparatorsPaint = new SolidColorPaint(GridColor),
-                TextSize = 12,
-                NameTextSize = 12,
-                MinLimit = 0,
-            },
-        ];
+        _downBars.Values = points.Select(p => Math.Round(p.BytesReceived / divisor, 2)).ToArray();
+        _upBars.Values = points.Select(p => Math.Round(p.BytesSent / divisor, 2)).ToArray();
+        _reportX.Labels = labels.ToArray();
+        _reportX.LabelsRotation = points.Count > 16 ? -45 : 0;
+        _reportY.Name = unit;
     }
 
     private void RefreshChart()
@@ -563,7 +698,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         public readonly Dictionary<string, (long Sent, long Received)> Totals = new(StringComparer.OrdinalIgnoreCase);
         /// <summary>Bytes per app per second since start (key = whole seconds since StartUtc).</summary>
         public readonly SortedDictionary<long, Dictionary<string, (long Sent, long Received)>> BySecond = new();
-        public int Ticks;
+        public DateTime LastDrawUtc;
 
         public TimeSpan Elapsed => (EndUtc ?? DateTime.UtcNow) - StartUtc;
     }
@@ -572,33 +707,35 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private Dictionary<string, (long Id, string Name)> _appNames = new(StringComparer.OrdinalIgnoreCase);
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsSessionView), nameof(CanRecord), nameof(IsRangeView))]
+    [NotifyPropertyChangedFor(nameof(CanRecord), nameof(HasStoppedSession))]
     private bool _isRecording;
 
+    /// <summary>A recording exists (running or stopped).</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsSessionView), nameof(CanRecord), nameof(IsRangeView))]
-    private bool _hasStoppedSession;
+    [NotifyPropertyChangedFor(nameof(HasStoppedSession), nameof(CanShowSession))]
+    private bool _hasSession;
+
+    /// <summary>True while the table, donut and chart show the recording instead of the date range.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsRangeView), nameof(CanShowSession))]
+    private bool _isSessionView;
 
     [ObservableProperty] private string _sessionText = "";
 
-    /// <summary>True while the table, donut and chart show a recording instead of the date range.</summary>
-    public bool IsSessionView => IsRecording || HasStoppedSession;
     public bool IsRangeView => !IsSessionView;
     public bool CanRecord => !IsRecording;
+    public bool HasStoppedSession => HasSession && !IsRecording;
+    public bool CanShowSession => HasSession && !IsSessionView;
 
     [RelayCommand]
     private void StartRecording()
     {
         _session = new Session { StartUtc = DateTime.UtcNow };
         _appNames = Query(db => db.GetApps()) ?? new(StringComparer.OrdinalIgnoreCase);
-        HasStoppedSession = false;
+        HasSession = true;
         IsRecording = true;
         SessionText = "Recording 0:00";
-        // Empty view until the first reading arrives (half a second).
-        _suspendRefresh = true;
-        SelectedApp = null;
-        _suspendRefresh = false;
-        RefreshSessionView();
+        ShowSession();
     }
 
     [RelayCommand]
@@ -608,21 +745,43 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         _session.EndUtc = DateTime.UtcNow;
         IsRecording = false;
-        HasStoppedSession = true;
         SessionText = $"Recorded {FormatDuration(_session.Elapsed)}, " +
                       $"{_session.StartUtc.ToLocalTime():HH:mm:ss} – {_session.EndUtc.Value.ToLocalTime():HH:mm:ss}";
-        RefreshSessionView();
+        if (IsSessionView)
+            RefreshSessionView();
     }
 
-    /// <summary>Leaves the recording and goes back to the date range.</summary>
+    /// <summary>Shows the recording in the table, donut and chart.</summary>
+    [RelayCommand]
+    private void ShowSession()
+    {
+        if (_session is null)
+            return;
+        IsSessionView = true;
+        ResetZoom(_reportX);
+        Refresh();
+    }
+
+    /// <summary>Shows the selected days again; a running recording keeps counting.</summary>
+    [RelayCommand]
+    private void ShowDates()
+    {
+        IsSessionView = false;
+        ResetZoom(_reportX);
+        Refresh();
+    }
+
+    /// <summary>Throws a stopped recording away.</summary>
     [RelayCommand]
     private void CloseSession()
     {
         if (IsRecording)
             return;
         _session = null;
-        HasStoppedSession = false;
-        Refresh();
+        HasSession = false;
+        SessionText = "";
+        if (IsSessionView)
+            ShowDates();
     }
 
     /// <summary>Adds what each app moved since the previous tick.</summary>
@@ -658,11 +817,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
         session.Last = now;
 
         SessionText = $"Recording {FormatDuration(session.Elapsed)}";
-        session.Ticks++;
-        if (session.Ticks % SessionChartEveryTicks == 1)
+        if (!IsSessionView)
+            return;
+        if (DateTime.UtcNow - session.LastDrawUtc >= SessionChartEvery)
+        {
+            session.LastDrawUtc = DateTime.UtcNow;
             RefreshSessionView();
+        }
         else
+        {
             ShowSessionTable();
+        }
     }
 
     private void RefreshSessionView()
@@ -705,7 +870,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Bars for the recording; the bar size grows with its length.</summary>
     private void RefreshSessionChart()
     {
-        if (_session is null)
+        if (_session is null || !IsSessionView)
             return;
         double seconds = Math.Max(1, _session.Elapsed.TotalSeconds);
         int step = SessionBucketSeconds.FirstOrDefault(s => seconds / s <= SessionMaxBars, SessionBucketSeconds[^1]);

@@ -51,12 +51,20 @@ elsewhere (for example other devices using the proxy). Android does the same for
 
 ## Using the app
 
-- **Charts:** mouse wheel zooms the time axis, dragging pans it, the zoom button resets it. Drag the gap
-  between the table and the charts, or between the two charts, to resize them.
-- **Over time:** download and upload bars. Pick the bar size (15 minutes, hour, day) or leave it on Auto.
-- **Last 5 minutes:** live speed, one point per second.
-- **Record:** press Record, do something, press Stop. The table, donut and bars then show only that
-  session. "Back to dates" returns to the date range. A recording is not saved.
+- **Charts:** mouse wheel zooms the time axis, dragging pans it, the zoom button resets it. The zoom
+  stays when the data refreshes; it resets only when you pick other days or another bar size. Drag the
+  gap between the table and the charts, or between the two charts, to resize them.
+- **Select an app** in the table: both charts show only that app. Select it again, or "Show all apps",
+  to go back to all apps.
+- **Over time:** download and upload stacked in one bar. Pick the bar size (15 minutes, hour, day) or
+  leave it on Auto.
+- **Last 5 minutes:** live speed of the PC, or of the selected app.
+- **Update every:** how often speeds, the live chart and a recording update (0.25 s to 5 s). Per-app
+  speeds come from the collector every 0.5 s.
+- **Record:** press Record, do something, press Stop. "Show recording" shows only that session in the
+  table, donut and bars; "Show dates" shows the selected days again. A recording only reads the
+  collector's running totals: it changes nothing that is stored and keeps counting while the days are
+  shown. It is not saved; the X button discards it.
 
 ## Requirements
 
